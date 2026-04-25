@@ -1,0 +1,612 @@
+substitutions:
+  devicename: "watering-controler"
+
+globals:
+  - id: selected_square
+    type: int
+    restore_value: no
+    initial_value: "0"
+  - id: is_locked
+    type: bool
+    restore_value: no
+    initial_value: "false"
+
+esphome:
+  name: ${devicename}
+  platformio_options:
+    board_build.arduino.memory_type: qio_opi
+    build_flags: 
+      - "-DBOARD_HAS_PSRAM"  
+  on_boot:
+    priority: -10
+    then:
+      - switch.turn_on: backlight_switch
+
+esp32:
+  board: esp32-s3-devkitc-1
+  framework:
+#    type: esp-idf
+    type: arduino
+    version: latest
+
+
+psram:
+  mode: octal
+
+# Enable logging
+logger:
+
+# Enable Home Assistant API
+api:
+  encryption:
+    key: "jRk+WH7ka6UoenNffrOExh0USPW5De1pP9OPOPD1K4I="
+
+ota:
+  - platform: esphome
+    password: "c6c2114b18b59dd26417358b1a8c51ab"
+
+web_server:
+  port: 80
+  auth:
+    username: !secret web_server_username
+    password: !secret web_server_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+  # Enable fallback hotspot (captive portal) in case wifi connection fails
+  ap:
+    ssid: "Watering Fallback Hotspot"
+    password: "ztKHYUuuA5iB"
+
+captive_portal:
+
+text_sensor:
+  - platform: wifi_info
+    ip_address:
+      name: IP Address
+      id: esp_ip
+      icon: "mdi:information-box"
+    ssid:
+      name: WIFI SSID
+      id: esp_ssid
+      icon: "mdi:information-box"
+    mac_address:
+      name: MAC Address
+      id: esp_mac
+      icon: "mdi:information-box"
+      
+#I2C bus define
+i2c:
+  sda: GPIO41
+  scl: GPIO42
+  scan: True
+  id: bus_a
+  frequency: 50kHz
+
+sensor:
+  - platform: rotary_encoder
+    id: my_encoder
+    pin_a: GPIO19
+    pin_b: GPIO20
+    min_value: 0
+    max_value: 5
+    resolution: 1
+
+    on_value:
+      then:
+        - lambda: |-
+              if (!id(is_locked)) 
+              {
+                id(selected_square) = (int)x;
+                // if (id(selected_square) < 0) id(selected_square) += 4;
+                // WYMUŚ ODŚWIEŻENIE EKRANU NATYCHMIAST PO RUCHU:
+                id(my_display).update(); 
+              }
+
+  # Wi-Fi Signal Strength (measured in dBm)
+  - platform: wifi_signal
+    name: "WiFi Signal Strength"
+    id: my_wifi_signal
+    device_class: "signal_strength"
+    unit_of_measurement: "dBm"    
+    update_interval: 240s
+
+# Uptime Sensor (How long the ESP has been running)
+  - platform: uptime
+    name: "Uptime"
+    id: my_uptime
+    update_interval: 60s
+    
+# Internal Chip Temperature (Optional but useful for S3)
+  - platform: internal_temperature
+    name: "ESP32 Internal Temp."
+    id: internal_temp
+
+# For now I don't know why this sensor does not work. Commented.
+#  - platform: bme280
+#    temperature:
+#      name: ${devicename} Temperature
+#      id: bme280_temperature
+#      oversampling: 16x
+#    pressure:
+#      name: ${devicename} Pressure
+#      id: bme280_pressure
+#    humidity:
+#      name: ${devicename} Humidity
+#      id: bme280_humidity
+#    address: 0x76
+#    update_interval: 60s
+   
+   
+  - platform: bh1750
+    name: ${devicename} Illuminance
+    id: bh1750_illuminance
+    address: 0x23
+#    measurement_duration: 69
+#    update_interval: 10s
+
+time:
+  - platform: sntp
+    id: my_time
+    timezone: "Europe/Warsaw" # Ustawia polską strefę czasową
+    servers:
+      - 0.pool.ntp.org
+
+
+# Podstawowa czcionka (wymagana do lambdy)
+font:
+  - file: "gfonts://Roboto"
+    id: my_font
+    size: 20
+
+# Magistrala SPI na bezpiecznych pinach
+spi:
+  clk_pin: GPIO5
+  mosi_pin: GPIO6
+
+display:
+  - platform: mipi_spi
+    id: my_display
+    model: ST7796
+    dimensions:
+      width: 480
+      height: 320
+    # Sugerowane bezpieczniejsze piny dla S3:
+    cs_pin: GPIO4
+    dc_pin: GPIO7
+    reset_pin: GPIO8
+    rotation: 90
+    data_rate: 40MHz
+    update_interval: 1s
+
+    lambda: |-
+
+      struct Point { int x; int y; };
+
+      // === 1. DEFINICJE PUNKTÓW DLA WIELOKĄTÓW (ZARYSY SEKCJI) ===
+      // Sekcja 1 (Trawnik Front Droga)
+      static Point s1[] = {{35,270}, {175,270}, {175,250}, {135,250}, {115, 230}, {115, 165}, {35, 165}, {35,220}, {70,220}, {70,250}, {35, 250}, {35, 270}};
+      // Sekcja 2 (Trawnik Front Tył)
+      static Point s2[] = {{35,160}, {130,160}, {130,30}, {30,30}, {30,75}, {55,75}, {55,120}, {35,120}, {35,160}};
+      // Sekcja 3 (Trawnik Taras)
+      static Point s3[] = {{135,30}, {270,30}, {270,70}, {300, 85}, {300, 150}, {260,140}, {200, 140}, {200, 115}, {135,115}, {135,30}};
+      // Sekcja 4 (Trawnik przed domkiem SPA)
+      static Point s4[] = {{305,85}, {275,70}, {335,90}, {367,60}, {367,30}, {417,30}, {417,150}, {305, 150}, {305,85}};
+      // Sekcja 5 (Trawnik za domem)
+      static Point s5[] = {{417, 155}, {435, 172}, {455,180}, {475, 180}, {475, 245}, {440,245}, {440,200}, {417,200}, {417,185}, {400, 185}, {400, 155}, {417,155} };
+      // Sekcja 6 (Linia kroplująca)
+      static Point s6[] = {{5, 270}, {5,5}, {475, 5}, {475,10}, {10, 10}, {10,270}, {5,270} };
+
+
+
+      // --- COLOR DEFINITIONS ---
+      // These approximate the original image using standard 16-bit colors.
+      static Color color_background = Color(0, 40, 0);       // Very dark green
+      static Color color_pavement = Color(40, 40, 40);       // Dark charcoal/black
+      static Color color_roof = Color(103, 51, 1);           // Saddle Brown
+      static Color color_roof_shadow = Color(46, 29, 8);     // Dark Brown
+      static Color color_shed = Color(128, 128, 128);        // Grey
+      static Color color_grey = Color(103, 103, 103);        // Light Grey
+      static Color color_dark = Color(5, 5, 5);              // Dark
+      //static Color zone_active = Color(147,112, 219);        // Medium Purple
+      static Color zone_active = Color(255, 0, 255);        // Magenta
+      static Color zone_selected = Color (255, 140, 0);      // Dark orange 
+      static Color zone_border = Color(222,184, 135);        // Burly wood
+      
+      // Tree variations (light to dark)
+      static Color color_tree_bright = Color(154, 205, 50);   // Lime Green
+      static Color color_tree_mid = Color(60, 179, 113);     // Medium Sea Green
+      static Color color_tree_normal = Color(0, 128, 0);     // Green
+      static Color color_tree_dark = Color(0, 100, 0);       // Dark Green
+
+      // --- HELPER FUNCTIONS ---
+      // Draws a 'clumpy' tree composed of three overlapping circles.
+      // x, y: center of the main cluster. r: base radius.
+      static auto draw_clumpy_tree = [&](int x, int y, int r, Color color_fill, Color color_border, bool noborder) 
+      {
+          // Inner core circles for full fill
+          it.filled_circle(x, y, r, color_fill);
+          it.filled_circle(x - r/1.8, y + r/3, r/1.5, color_fill);
+          it.filled_circle(x + r/1.8, y + r/3, r/1.5, color_fill);
+        if (!noborder)
+        {
+         // Border lines (draw last to overlap previous trees correctly)
+         it.circle(x, y, r, color_border);
+         it.circle(x - r/1.8, y + r/3, r/1.5, color_border);
+         it.circle(x + r/1.8, y + r/3, r/1.5, color_border);
+        } 
+      };
+
+      // Draw a background as a static FUNCTIONS
+      static auto draw_background = [&]()
+      {
+      // === 4. RYSOWANIE GEOMETRYCZNEJ MAPY (WARSTWY) ===
+      
+      // Warstwa 1: Tło ogrodu (Ciemnozielony prostokąt)
+      it.fill(color_background);
+
+      // Taras
+      it.filled_rectangle(144, 120, 56, 42, color_grey);
+      it.rectangle(144, 120, 56, 42, color_pavement); // Border
+        
+      // --- 3. HOUSE ROOF ---
+      // Main Body ( Left Rectangle)
+        it.filled_rectangle(180, 150, 40, 120, color_roof);
+      // Main Body ( Left Rectangle)
+        it.filled_rectangle(220, 150, 40, 120, color_roof_shadow);
+      // Left Roof
+        it.filled_rectangle(140,163,50,44, color_roof);
+        it.rectangle(140,163,50,44, color_dark);
+        it.filled_rectangle(140,207,50,44, color_roof_shadow);
+        it.rectangle(140,207,50,44, color_dark);
+        it.filled_triangle(140, 163, 140, 250, 190, 206, color_roof);
+        it.triangle(140, 163, 140, 250, 190, 206, color_dark);
+
+      // Right Roof
+        it.filled_rectangle(250,163,50,44, color_roof);
+        it.rectangle(250,163,50,44, color_dark);
+        it.filled_rectangle(250,207,50,44, color_roof_shadow);
+        it.rectangle(250,207,50,44, color_dark);
+        it.filled_triangle(300, 163, 250, 207, 300, 250, color_roof);
+        it.triangle(300, 163, 250, 207, 300, 250, color_dark);
+     
+      // Garage
+        it.filled_rectangle(300,190,110,30, color_roof);
+        it.rectangle(300,190,110,30, color_dark);
+        it.filled_rectangle(300,220,110,30, color_roof_shadow);
+        it.rectangle(300,220,110,30, color_dark);
+        it.filled_triangle(300, 190, 300, 250, 322, 220, color_roof);
+        it.triangle(300, 190, 300, 250, 322, 220, color_dark);
+        it.filled_triangle(410, 190, 410, 250, 388, 220, color_roof);
+        it.triangle(410, 190, 410, 250, 388, 220, color_dark);
+
+      // --- 4. TREES ---
+      // These are drawn after the house to sit in front (layering).
+      // We use simple border colors (BLACK) and solid fills.
+
+      // Bottom-Left Clusters (Foreground)
+
+        draw_clumpy_tree(25, 250, 25, color_tree_normal, color_tree_dark, true);
+        draw_clumpy_tree(20, 210, 18, color_tree_normal, color_tree_dark, true);
+        draw_clumpy_tree(55, 230, 12, color_tree_mid,    color_tree_dark, true);
+        
+        // Near House
+        draw_clumpy_tree(130, 200, 12, color_tree_dark,    color_tree_dark, true);
+        draw_clumpy_tree(130, 220, 12, color_tree_dark,    color_tree_dark, true);
+
+        // Far Left Column
+        draw_clumpy_tree(22, 160, 22, color_tree_dark,   color_tree_dark, true);
+        draw_clumpy_tree(25, 120, 25, color_tree_bright, color_tree_dark, true);
+        draw_clumpy_tree(30, 90, 30, color_tree_mid,    color_tree_dark, true);
+        draw_clumpy_tree(12, 60, 18, color_tree_normal,    color_tree_dark, true);
+        draw_clumpy_tree(25, 30, 16, color_tree_mid,    color_tree_dark, true);
+        draw_clumpy_tree(22, 15, 20, color_tree_dark,   color_tree_dark, true);
+
+        // Top Row (Left to Right)
+        draw_clumpy_tree(60, 15, 18, color_tree_dark,   color_dark, true);
+        draw_clumpy_tree(110, 18, 18, color_tree_dark,   color_dark, true);
+        draw_clumpy_tree(150, 15, 15, color_tree_dark,   color_dark, true);
+        draw_clumpy_tree(190, 15, 15, color_tree_dark,   color_dark, true);
+        draw_clumpy_tree(230, 15, 15, color_tree_dark,   color_dark, true);
+        draw_clumpy_tree(270, 15, 15, color_tree_dark,   color_dark, true);
+
+
+        // Large Accent Trees
+        draw_clumpy_tree(320, 40, 40, color_tree_dark,    color_dark, true); // Upper Right Big
+
+        //Next to Office
+        draw_clumpy_tree(269, 156, 15, color_tree_normal,    color_dark, true);        
+
+        // Far Right Column
+        draw_clumpy_tree(380, 15, 15, color_tree_dark,      color_tree_dark, true);
+        draw_clumpy_tree(420, 15, 15, color_tree_dark,      color_tree_dark, true);
+        draw_clumpy_tree(455, 60, 30, color_tree_normal,    color_tree_normal, true); // Mid-Right Big
+        draw_clumpy_tree(450, 105, 25, color_tree_dark,     color_dark, true);
+        draw_clumpy_tree(450, 150, 25, color_tree_normal,   color_tree_mid, true);            
+      
+        // Sauna & Jacuzzi
+        it.filled_rectangle(340, 152, 57, 37, color_dark);
+        it.filled_circle(320, 170, 14, color_grey);
+
+        // Shed
+        it.filled_rectangle(411, 200, 25, 40, color_dark);
+        
+        // Tło dla interfejsu (Ciemnoszary prostokąt)
+        it.filled_rectangle(0, 275, 480, 45, color_grey);
+
+        // Path to Garage
+        it.filled_rectangle(350, 251, 130, 25, color_grey);
+      
+      };
+
+      // === 3. FUNKCJA RYSOWANIA INTERAKTYWNYCH SEKCJI (POLIGONY) ===
+      static auto draw_zone = [&](Point pts[], int count, bool is_active, bool is_selected) 
+      {
+          // Colors: 
+          // Is_active - zone_active (Podlewanie
+          // Is selected - zone_selected (Focus)
+          // other case is just a border zone_border 
+          
+          // Color col = is_selected ? zone_selected : (is_active ? zone_active : zone_border);
+          Color col = is_active ? zone_active : (is_selected ? zone_selected : zone_border);
+
+          for (int i = 0; i < count; i++) 
+          {
+              int x1 = pts[i].x; int y1 = pts[i].y;
+              int x2 = pts[(i + 1) % count].x; int y2 = pts[(i + 1) % count].y;
+              
+              // Rysuj cienki obrys
+              it.line(x1, y1, x2, y2, col);
+              // Rysuj pogrubiony obrys i kółka w rogach tylko dla wybranego/aktywnego
+              if (is_active || is_selected) 
+              {
+                  it.line(x1+1, y1, x2+1, y2, col);
+                  it.line(x1+2, y1, x2+2, y2, col);
+                  it.line(x1, y1+1, x2, y2+1, col);
+                  it.line(x1, y1+2, x2, y2+2, col);
+                  it.filled_circle(x1, y1, 2, col);
+              }
+          }
+      };
+
+
+      draw_background();
+
+      // Warstwa 2: Interaktywne Sekcje (Zmieniają kolor po wybraniu enkoderem)
+      draw_zone(s1, 12, id(relay_1).state, (id(selected_square) == 0));
+      draw_zone(s2, 9, id(relay_2).state, (id(selected_square) == 1)); 
+      draw_zone(s3, 10, id(relay_3).state, (id(selected_square) == 2));
+      draw_zone(s4, 9, id(relay_4).state, (id(selected_square) == 3));
+      draw_zone(s5, 12, id(relay_5).state, (id(selected_square) == 4));
+      draw_zone(s6, 7, id(relay_6).state, (id(selected_square) == 5));
+
+
+      auto time_now = id(my_time).now();
+      
+      it.strftime(10, 290, id(my_font), Color(255, 255, 255), "%d.%m.%Y", time_now);
+      it.strftime(280, 290, id(my_font), Color(0, 255, 0), "%H:%M:%S", time_now);
+      
+      // Dodatkowa etykieta "SEKCJA" wewnątrz interfejsu
+      it.printf(150, 290, id(my_font), Color(255, 255, 255), "SEKCJA %01d", id(selected_square) + 1);
+
+
+switch:
+  - platform: gpio
+    pin: GPIO9
+    id: backlight_switch
+    name: "Podswietlenie"
+    restore_mode: ALWAYS_ON
+
+  - platform: gpio
+    pin: GPIO15
+    id: relay_1
+    name: "Sekcja 1"
+    inverted: false 
+    restore_mode: ALWAYS_OFF
+    on_turn_on:
+      then:
+        - switch.turn_off: relay_2
+        - switch.turn_off: relay_3
+        - switch.turn_off: relay_4
+        - switch.turn_off: relay_5
+        - switch.turn_off: relay_6    
+
+  - platform: gpio
+    pin: GPIO16
+    id: relay_2
+    name: "Sekcja 2"
+    inverted: false
+    restore_mode: ALWAYS_OFF
+    on_turn_on:
+      then:
+        - switch.turn_off: relay_1
+        - switch.turn_off: relay_3
+        - switch.turn_off: relay_4
+        - switch.turn_off: relay_5
+        - switch.turn_off: relay_6     
+
+  - platform: gpio
+    pin: GPIO17
+    id: relay_3
+    name: "Sekcja 3"
+    inverted: false
+    restore_mode: ALWAYS_OFF
+    on_turn_on:
+      then:
+        - switch.turn_off: relay_1
+        - switch.turn_off: relay_2
+        - switch.turn_off: relay_4
+        - switch.turn_off: relay_5
+        - switch.turn_off: relay_6 
+
+  - platform: gpio
+    pin: GPIO18
+    id: relay_4
+    name: "Sekcja 4"
+    inverted: false
+    restore_mode: ALWAYS_OFF
+    on_turn_on:
+      then:
+        - switch.turn_off: relay_1
+        - switch.turn_off: relay_2
+        - switch.turn_off: relay_3
+        - switch.turn_off: relay_5
+        - switch.turn_off: relay_6 
+
+  - platform: gpio
+    pin: GPIO43 # Using higher pins for S3 safety
+    id: relay_5
+    name: "Sekcja 5"
+    inverted: false
+    restore_mode: ALWAYS_OFF
+    on_turn_on:
+      then:
+        - switch.turn_off: relay_1
+        - switch.turn_off: relay_2
+        - switch.turn_off: relay_3
+        - switch.turn_off: relay_4
+        - switch.turn_off: relay_6 
+
+  - platform: gpio
+    pin: GPIO44
+    id: relay_6
+    name: "Sekcja 6"
+    inverted: false
+    restore_mode: ALWAYS_OFF
+    on_turn_on:
+      then:
+        - switch.turn_off: relay_1
+        - switch.turn_off: relay_2
+        - switch.turn_off: relay_3
+        - switch.turn_off: relay_4
+        - switch.turn_off: relay_5     
+
+
+# 2. Define the Trigger Inputs (Binary Sensors)
+# These will trigger the relays when they receive a HIGH signal.
+binary_sensor:
+
+  - platform: gpio
+    pin:
+      number: GPIO1
+      mode: INPUT_PULLUP
+      inverted: true
+    name: "Encoder Button"
+    filters:
+      - delayed_on: 20ms
+    on_press:
+      then:
+        - lambda: |- 
+            // Pobieramy aktualnie wybrany kwadrat (0-5)
+            int current_selection = id(selected_square);
+            
+            // Logika przełączania przekaźnika na podstawie wyboru
+            switch (current_selection) {
+              case 0: id(relay_1).toggle(); break;
+              case 1: id(relay_2).toggle(); break;
+              case 2: id(relay_3).toggle(); break;
+              case 3: id(relay_4).toggle(); break;
+              case 4: id(relay_5).toggle(); break;
+              case 5: id(relay_6).toggle(); break;
+            };
+            
+            // Logowanie informacji do konsoli
+            ESP_LOGD("custom", "Przełączono przekaźnik dla sekcji: %d", current_selection + 1);
+            
+            // Wymuś natychmiastowe odświeżenie ekranu, aby zobaczyć zmianę koloru poligonu
+            id(my_display).update();
+
+
+  - platform: gpio
+    pin: 
+      number: GPIO10
+      mode: INPUT_PULLDOWN # Keeps pin at 0V until a 5V/3.3V signal arrives
+    name: "Trigger 1"
+    filters:
+      - delayed_on: 50ms
+      - delayed_off: 50ms
+    on_press:
+      then:
+        - switch.turn_on: relay_1
+    on_release:
+      then:
+        - switch.turn_off: relay_1
+
+  - platform: gpio
+    pin: 
+      number: GPIO11 
+      mode: INPUT_PULLDOWN
+    name: "Trigger 2"
+    filters:
+      - delayed_on: 50ms
+      - delayed_off: 50ms
+    on_press: 
+     then:
+        - switch.turn_on: relay_2
+    on_release:
+      then:
+        - switch.turn_off: relay_2    
+
+  - platform: gpio
+    pin: 
+      number: GPIO12 
+      mode: INPUT_PULLDOWN
+    name: "Trigger 3"
+    filters:
+      - delayed_on: 50ms
+      - delayed_off: 50ms
+    on_press: 
+     then:
+        - switch.turn_on: relay_3
+    on_release:
+      then:
+        - switch.turn_off: relay_3    
+
+  - platform: gpio
+    pin: 
+      number: GPIO13 
+      mode: INPUT_PULLDOWN
+    name: "Trigger 4"
+    filters:
+      - delayed_on: 50ms
+      - delayed_off: 50ms
+    on_press: 
+     then:
+        - switch.turn_on: relay_4
+    on_release:
+      then:
+        - switch.turn_off: relay_4    
+
+
+  - platform: gpio
+    pin: 
+      number: GPIO14
+      mode: INPUT_PULLDOWN
+    name: "Trigger 5"
+    filters:
+      - delayed_on: 50ms
+      - delayed_off: 50ms
+    on_press: 
+     then:
+        - switch.turn_on: relay_5
+    on_release:
+      then:
+        - switch.turn_off: relay_5    
+
+
+  - platform: gpio
+    pin: 
+      number: GPIO21
+      mode: INPUT_PULLDOWN
+    name: "Trigger 6"
+    filters:
+      - delayed_on: 50ms
+      - delayed_off: 50ms
+    on_press: 
+     then:
+        - switch.turn_on: relay_6
+    on_release:
+      then:
+        - switch.turn_off: relay_6
